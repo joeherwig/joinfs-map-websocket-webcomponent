@@ -57,5 +57,17 @@
   "light.beacon": "Beacon",
   "light.landing": "Atterraggio",
   "light.taxi": "Rullaggio",
-  "light.strobe": "Strobo"
+  "light.strobe": "Strobo",
+  "follow.waiting": "In attesa di {name}…",
+  "default.set": "Imposta come pilota predefinito: {name}",
+  "default.remove": "Rimuovi pilota predefinito",
+  "help.defaultPilot": "Scegli con la stella nel popup di un aereo un pilota predefinito per seguirlo a ogni apertura della mappa.",
+  "follow.several": "Più piloti si chiamano {name}. Scegli il tuo.",
+  "pick.title": "Quale aeromobile sei?",
+  "pick.close": "Chiudi (Esc)",
+  "pick.offline": "Non in linea",
+  "pick.empty": "Ancora nessun aereo in linea",
+  "pick.callsign": "Nominativo",
+  "pick.type": "Tipo",
+  "help.choose": "Scegli il tuo aereo"
 }

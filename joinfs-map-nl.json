@@ -57,5 +57,17 @@
   "light.beacon": "Beacon",
   "light.landing": "Landing",
   "light.taxi": "Taxi",
-  "light.strobe": "Strobe"
+  "light.strobe": "Strobe",
+  "follow.waiting": "Wachten op {name}…",
+  "default.set": "Instellen als standaardpiloot: {name}",
+  "default.remove": "Standaardpiloot verwijderen",
+  "help.defaultPilot": "Kies met de ster in de pop-up van een vliegtuig een standaardpiloot om die te volgen telkens als de kaart wordt geopend.",
+  "follow.several": "Meerdere piloten heten {name}. Kies de jouwe.",
+  "pick.title": "Welk vliegtuig ben jij?",
+  "pick.close": "Sluiten (Esc)",
+  "pick.offline": "Niet online",
+  "pick.empty": "Nog geen vliegtuigen online",
+  "pick.callsign": "Roepnaam",
+  "pick.type": "Type",
+  "help.choose": "Kies je vliegtuig"
 }

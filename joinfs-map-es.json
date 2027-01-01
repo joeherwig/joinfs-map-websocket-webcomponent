@@ -57,5 +57,17 @@
   "light.beacon": "Baliza",
   "light.landing": "Aterrizaje",
   "light.taxi": "Rodaje",
-  "light.strobe": "Estroboscópica"
+  "light.strobe": "Estroboscópica",
+  "follow.waiting": "Esperando a {name}…",
+  "default.set": "Fijar como piloto predeterminado: {name}",
+  "default.remove": "Quitar piloto predeterminado",
+  "help.defaultPilot": "Elige con la estrella de la ventana de un avión un piloto predeterminado para seguirlo cada vez que se abra el mapa.",
+  "follow.several": "Varios pilotos se llaman {name}. Elige el tuyo.",
+  "pick.title": "¿Qué aeronave eres?",
+  "pick.close": "Cerrar (Esc)",
+  "pick.offline": "No conectado",
+  "pick.empty": "Todavía no hay aviones conectados",
+  "pick.callsign": "Indicativo",
+  "pick.type": "Tipo",
+  "help.choose": "Elegir tu avión"
 }

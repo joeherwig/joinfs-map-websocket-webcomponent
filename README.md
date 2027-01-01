@@ -126,7 +126,7 @@ A ready-to-use fullscreen demo with dark/light toggle and URL-based follow suppo
       if (value == null) url.searchParams.delete(name); else url.searchParams.set(name, value);
       history.replaceState(null, '', url.toString());
     }
-    // `follow` is the callsign when unambiguous, otherwise the aircraft's guid
+    // `follow` is the pilot name, else the callsign when unambiguous, otherwise the aircraft's guid
     mapEl.addEventListener('joinfs-follow',  e => { setParam('pilot', null); setParam('callsign', e.detail?.follow ?? null); });
     mapEl.addEventListener('joinfs-traffic', e => setParam('traffic', e.detail?.traffic ?? null));
   </script>
@@ -154,9 +154,29 @@ A ready-to-use fullscreen demo with dark/light toggle and URL-based follow suppo
 | `controls` | `auto` \| `fullscreen` \| `show` \| `hide` | `auto` | `auto` shows the toolbar and the zoom buttons only when the map is at least about 20 × 14 rem; `fullscreen` only while the map is fullscreen (for small tiles: double-click, set what you need, leave); `show` / `hide` force it. The connection badge, the `?` help and the keyboard shortcuts stay. |
 | `suspended` | boolean | — | The map is not shown (a host parks it): the newest record of each aircraft is kept, nothing is drawn; removing the attribute draws everything that arrived meanwhile. |
 | `uri` (empty) | string | — | `uri=""` opens no socket; feed the map with `ingest()` instead (see [Methods](#methods)). |
-| `follow` | string | — | Callsign, pilot nickname or aircraft guid to keep centred on the map. Case-insensitive. Can also be set via `?callsign=` or `?pilot=` URL query parameters. If several aircraft match (see [Aircraft identity](#aircraft-identity)) a real pilot is preferred over replayed/AI traffic, then the most recently updated one; the choice then sticks. The followed aircraft is always drawn, even if its type is filtered out by `traffic`. |
+| `default-pilot` | `"false"` | — | Ignore the [default pilot](#default-pilot) and offer no star in the popups (for a host that handles following itself). |
+| `follow` | string | — | Callsign, pilot nickname or aircraft guid to keep centred on the map. Case-insensitive. Can also be set via `?callsign=` or `?pilot=` URL query parameters. If several aircraft match (see [Aircraft identity](#aircraft-identity)) a real pilot is preferred over replayed/AI traffic, then the most recently updated one. A callsign or guid then sticks to that aircraft; a pilot name follows the pilot to a newer aircraft or callsign. The followed aircraft is always drawn, even if its type is filtered out by `traffic`. |
 
 ---
+
+## Default pilot
+
+The star before a pilot's name (popup, pilot list) makes them your **default pilot** (only one; a click on the filled star
+removes it). Without a `follow` attribute the map follows that pilot. With exactly one real pilot of that name online, that pilot is taken without asking. With none or several, also after a log off
+(45 s without data), the pilot list opens; it closes by itself once exactly one is online. A list you closed stays closed
+until that has happened once. Removing the star in a popup opens the
+list too, while pilots are online. The same rule applies when `follow` is set to the default pilot's name.
+
+The **pilot list** (`C`, or `choosePilot()`) shows pilot, callsign and type; `Esc`, `×` or a click beside it closes it.
+
+- A host with its own list calls `preventDefault()` on `joinfs-choose-pilot` (`{ name, count, user, unstarred }`);
+  `joinfs-pilot-found` says that exactly one is online again.
+- `pilot-dialog="manual"` stops the list from opening by itself.
+
+Unfollowing or choosing another aircraft wins until the page is reloaded and leaves the default as it is. The name is stored in
+`localStorage` (`joinfs.defaultPilot`), shared with the other JoinFS components of the same origin; changes are announced as a
+`joinfs-default-pilot` event on `window`. Following the default pilot does not write the `follow` attribute and fires no
+`joinfs-follow` event.
 
 ## Performance
 
@@ -184,6 +204,7 @@ A ready-to-use fullscreen demo with dark/light toggle and URL-based follow suppo
 | `+` or `=` | Zoom in (`=` because `+` needs Shift on many keyboard layouts) |
 | `-` | Zoom out |
 | `Esc` | Close the help dialog, otherwise stop following |
+| `C` | Open or close the pilot list |
 | `?` | Show or hide the help dialog (also the `?` button in the toolbar) |
 
 The `?` dialog is built from the same list as the key handler. A key already used by another component on the page (`event.defaultPrevented`, e.g. a focused `joinfs-tcas`) is ignored. The hotkeys are ignored while you type in an input, select, textarea or editable element, and when Ctrl, Cmd or Alt is held — so the browser's own Ctrl `+` / `-` page zoom keeps working. Each key does the same as the matching on-map button, and wakes the dimmed controls.
@@ -212,7 +233,7 @@ The component fires these custom events on the host element (all bubble and are 
 
 | Event | `detail` | Description |
 |---|---|---|
-| `joinfs-follow` | `{ callsign, guid, follow }` — each `string \| null` | Fired whenever the `follow` attribute changes, whatever the cause: popup click, follow badge, `Esc`, `follow()` / `unfollow()` or host script. All three are `null` when following is cleared; `callsign` and `guid` are `null` while a name has no match yet. `follow` is the value written to the `follow` attribute: the callsign if it is unique among the known aircraft, otherwise the guid — use it to mirror the state to the URL. |
+| `joinfs-follow` | `{ callsign, guid, follow }` — each `string \| null` | Fired whenever the `follow` attribute changes, whatever the cause: popup click, follow badge, `Esc`, `follow()` / `unfollow()` or host script. All three are `null` when following is cleared; `callsign` and `guid` are `null` while a name has no match yet. `follow` is the value written to the `follow` attribute: the pilot name for a real pilot, else the callsign if it is unique among the known aircraft, otherwise the guid — use it to mirror the state to the URL. |
 | `joinfs-fullscreen` | `{ active }` | Fired when the map enters or leaves fullscreen. |
 | `joinfs-layer` | `{ theme: 'dark' \| 'light' \| 'satellite' }` | Fired when the user switches the map layer (button or `L` key). |
 | `joinfs-traffic` | `{ traffic: 'pilot' \| 'all' }` | Fired when the user toggles the traffic button (or `T` key). |

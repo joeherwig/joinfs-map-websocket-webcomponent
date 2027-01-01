@@ -26,7 +26,11 @@
     'status.connecting': 'connecting…',
     'badge.recorded': 'Replay', 'badge.ai': 'AI',
     'chooser.title': '{n} aircraft here — pick one:',
-    'follow.start': 'Follow on map', 'follow.stop': 'Stop following',
+    'follow.start': 'Follow on map', 'follow.stop': 'Stop following', 'follow.waiting': 'Waiting for {name}…', 'follow.several': 'Several pilots are called {name}. Pick yours.',
+    'default.set': 'Set {name} as default pilot', 'default.remove': 'Remove default pilot',
+    'pick.title': 'Which aircraft are you?', 'pick.close': 'Close (Esc)', 'pick.offline': 'Not online', 'pick.empty': 'No aircraft online yet',
+    'pick.callsign': 'Callsign', 'pick.type': 'Type', 'help.choose': 'Choose your aircraft',
+    'help.defaultPilot': 'Choose a default pilot with the star in an aircraft popup to follow them whenever the map opens.',
     'trail.show': 'Show trail', 'trail.hide': 'Hide trail', 'trail.clear': 'Clear', 'trail.points': '({n} pts)',
     'popup.pilot': 'Pilot', 'popup.route': 'Route', 'popup.airline': 'Airline', 'popup.flightNo': 'Flight No.',
     'popup.registration': 'Registration', 'popup.rules': 'Rules', 'popup.altitude': 'Altitude',
@@ -53,8 +57,9 @@
     { keys: ['-'],      label: '-',   desc: 'help.zoomOut',  run: m => m._map && m._map.zoomOut() },
     { keys: ['escape'], label: 'Esc', desc: 'help.unfollow', run: m => {
       if (!m._help.hidden) m._toggleHelp(false);
-      else if (m.hasAttribute('follow')) m.unfollow();
+      else if (m._follow) m.unfollow();
     } },
+    { keys: ['c'],      label: 'C',   desc: 'help.choose',   run: m => m._userChoose() },
     { keys: ['?'],      label: '?',   desc: 'help.help',     run: m => m._toggleHelp() },
   ];
   const LOCALES = ['en', 'de', 'es', 'fr', 'it', 'ko', 'nl', 'pt', 'uk'];
@@ -173,6 +178,130 @@
   // ── Identity & escaping ───────────────────────────────────────────────────
   // The server's guid is unique per aircraft. Without one (older server), fall
   // back to callsign|nickname — the best available, though twins can't be told apart.
+  // The viewer's default pilot: one nickname, shared by all JoinFS components of the same origin.
+  const DEFAULT_PILOT_KEY = 'joinfs.defaultPilot';
+  const DEFAULT_PILOT_EVENT = 'joinfs-default-pilot';
+  function readDefaultPilot() { try { return localStorage.getItem(DEFAULT_PILOT_KEY) || ''; } catch (e) { return ''; } }
+  function writeDefaultPilot(name) {
+    try { if (name) localStorage.setItem(DEFAULT_PILOT_KEY, name); else localStorage.removeItem(DEFAULT_PILOT_KEY); } catch (e) { /* ignore */ }
+    window.dispatchEvent(new CustomEvent(DEFAULT_PILOT_EVENT, { detail: { pilot: name || null } }));
+  }
+  const FOLLOW_NEWER_MS = 2000;   // a newer record of the followed pilot takes over only once it is this much newer
+  // Two different people under one followed nickname, as opposed to one pilot who changed aircraft (whose old record just goes
+  // quiet): with nobody followed yet, two live records are enough; otherwise both must have kept reporting side by side.
+  const LIVE_MS = 35000;
+  // The starred (default) pilot: with exactly one of them online, that one is followed without asking; otherwise the pilot list opens.
+  const ONLINE_MS = 45000, SIDE_BY_SIDE_MS = 5000, NEWER_MS = 2000;
+  // records: the real pilots carrying the starred name [{ key, first, last }]. Two records count as two pilots when nobody is
+  // selected yet, or both keep reporting side by side; a pilot who changes aircraft only leaves a quiet record behind.
+  function starredChoice(records, currentKey, now = Date.now()) {
+    const online = records.filter(r => now - r.last < ONLINE_MS).sort((a, b) => b.last - a.last);
+    if (!online.length) return { key: null, count: 0 };
+    const current = online.find(r => r.key === currentKey);
+    const sideBySide = (a, b) => Math.min(a.last, b.last) - Math.max(a.first, b.first) > SIDE_BY_SIDE_MS;
+    if (online.length > 1 && (!current || online.some(r => r !== current && sideBySide(r, current)))) return { key: current ? current.key : null, count: online.length };
+    return { key: current && online[0].last - current.last <= NEWER_MS ? current.key : online[0].key, count: 1 };
+  }
+  function severalPilots(records, following, now = Date.now()) {
+    const live = records.filter(r => now - r.last < LIVE_MS);
+    if (live.length < 2) return false;
+    return !following || live.some((a, i) => live.slice(i + 1).some(b => Math.min(a.last, b.last) - Math.max(a.first, b.first) > SIDE_BY_SIDE_MS));
+  }
+  const STAR_PATH = 'M12 3l2.7 5.6 6.1.8-4.5 4.2 1.2 6.1-5.5-3-5.5 3 1.2-6.1-4.5-4.2 6.1-.8z';
+
+  // The pilot list: who flies, with the star that sets the default pilot. A native modal dialog, so a small tile does not squeeze it.
+  const PILOT_LIST_CSS = `
+    dialog.joinfs-pilots { width: min(26rem, calc(100vw - 16px)); max-height: min(32rem, calc(100vh - 16px)); box-sizing: border-box; padding: 0; border: 0;
+      border-radius: 10px; overflow: auto; background: #fff; color: #1e293b; box-shadow: 0 8px 28px rgba(0,0,0,.55);
+      font: 14px/1.4 system-ui, sans-serif; letter-spacing: normal; text-align: start; text-transform: none; cursor: auto; }
+    dialog.joinfs-pilots.dark { background: #14161c; color: #e2e8f0; }
+    dialog.joinfs-pilots::backdrop { background: rgba(0,0,0,.55); }
+    .joinfs-pilots .sheet { padding: 8px 12px 12px; }
+    .joinfs-pilots header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .joinfs-pilots h2 { margin: 0; font-size: 16px; }
+    .joinfs-pilots button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: start; }
+    .joinfs-pilots button.close { flex: none; min-width: 40px; min-height: 40px; font-size: 22px; text-align: center; }
+    .joinfs-pilots table { width: 100%; border-collapse: collapse; }
+    .joinfs-pilots th, .joinfs-pilots td { text-align: start; padding: 2px 8px 2px 0; vertical-align: middle; }
+    .joinfs-pilots th { font-weight: 400; font-size: 12px; opacity: .7; }
+    .joinfs-pilots .who { display: flex; align-items: center; gap: 4px; }
+    .joinfs-pilots .name { min-height: 40px; font-weight: 600; overflow-wrap: anywhere; }
+    .joinfs-pilots .star { flex: none; display: inline-grid; place-items: center; width: 40px; height: 40px; }
+    .joinfs-pilots .star svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
+    .joinfs-pilots .star[aria-pressed="true"] svg { fill: #2563eb; stroke: #2563eb; }
+    .joinfs-pilots .tag { font-size: 12px; opacity: .7; }
+    .joinfs-pilots p { margin: 8px 0 0; }
+    .joinfs-pilots [hidden] { display: none; }
+  `;
+  // t: translator, choose(key): follow that aircraft, star(name | null): set or remove the default pilot, closed(): dismissed
+  function createPilotList(parent, { t, choose, star, closed }) {
+    const h = (tag, props, into) => { const e = Object.assign(document.createElement(tag), props); if (into) into.appendChild(e); return e; };
+    const el = h('dialog', { className: 'joinfs-pilots' }, parent);
+    h('style', { textContent: PILOT_LIST_CSS }, el);
+    const body = h('div', { className: 'sheet' }, el), head = h('header', {}, body);
+    const title = h('h2', { id: 'joinfs-pilots-title' }, head), x = h('button', { type: 'button', className: 'close', textContent: '×' }, head);
+    el.setAttribute('aria-labelledby', title.id);
+    const table = h('table', {}, body), tr = h('tr', {}, h('thead', {}, table));
+    const heads = [0, 1, 2].map(() => h('th', { scope: 'col' }, tr)), tbody = h('tbody', {}, table), empty = h('p', {}, body);
+    let sig = '', wasOpen = false;
+    const label = (b, text) => { b.title = text; b.setAttribute('aria-label', text); };
+    const dismissed = () => { if (!wasOpen) return; wasOpen = false; closed(); };
+    const list = {
+      get open() { return el.hasAttribute('open'); },
+      show() { if (list.open) return; wasOpen = true; if (el.showModal && el.isConnected) el.showModal(); else el.setAttribute('open', ''); x.focus(); },
+      close() { if (!list.open) return; if (el.close) el.close(); else el.removeAttribute('open'); dismissed(); },
+      // rows: [{ key, pilot, callsign, type, traffic, tag }]; starred: the default pilot's name; stars: whether a default can be set
+      render({ rows, starred, stars = true, dark = false }) {
+        el.classList.toggle('dark', dark);
+        title.textContent = t('pick.title'); label(x, t('pick.close'));
+        [t('popup.pilot'), t('pick.callsign'), t('pick.type')].forEach((text, i) => { heads[i].textContent = text; });
+        const want = (starred || '').toLowerCase();
+        const away = stars && want && !rows.some(r => r.traffic === 'pilot' && (r.pilot || '').toLowerCase() === want) ? starred : '';
+        const all = away ? [{ key: '', pilot: away, traffic: 'pilot', offline: true }, ...rows] : rows;
+        empty.textContent = t('pick.empty'); empty.hidden = rows.length > 0;
+        const now = JSON.stringify([title.textContent, stars, all.map(r => [r.key, r.pilot, r.callsign, r.type, r.traffic, r.tag])]);
+        if (now !== sig) {      // rebuilding on every message would drop the keyboard focus
+          sig = now;
+          tbody.replaceChildren(...all.map(r => {
+            const row = h('tr', {}), who = h('div', { className: 'who' }, h('td', {}, row));
+            const s = h(stars && r.traffic === 'pilot' && r.pilot ? 'button' : 'span', { className: 'star' }, who);
+            if (s.tagName === 'BUTTON') {
+              s.type = 'button'; s.dataset.name = r.pilot;
+              s.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${STAR_PATH}"/></svg>`;
+            }
+            if (r.offline) {
+              h('span', { textContent: r.pilot }, who);
+              h('td', { colSpan: 2, className: 'tag', textContent: t('pick.offline') }, row);
+              return row;
+            }
+            const name = h('button', { type: 'button', className: 'name', textContent: r.pilot || '–' }, who);
+            name.dataset.key = r.key;
+            if (r.tag) h('span', { className: 'tag', textContent: `· ${r.tag}` }, who);
+            h('td', { textContent: r.callsign || '–' }, row);
+            h('td', { textContent: r.type || '–' }, row);
+            return row;
+          }));
+        }
+        for (const s of tbody.querySelectorAll('button.star')) {
+          const on = s.dataset.name.toLowerCase() === want;
+          s.setAttribute('aria-pressed', String(on));
+          label(s, on ? t('default.remove') : t('default.set', { name: s.dataset.name }));
+        }
+      },
+    };
+    x.addEventListener('click', () => list.close());
+    el.addEventListener('close', dismissed);
+    el.addEventListener('pointerdown', e => { if (e.target === el) list.close(); });      // the dimmed backdrop
+    el.addEventListener('dblclick', e => e.stopPropagation());
+    el.addEventListener('click', e => {
+      e.stopPropagation();
+      const s = e.target.closest('button.star'), name = e.target.closest('button.name');
+      if (s) star(s.getAttribute('aria-pressed') === 'true' ? null : s.dataset.name);
+      else if (name) { list.close(); choose(name.dataset.key); }
+    });
+    return list;
+  }
+
   function keyOf(ac) {
     return ac.guid || `${ac.callsign || ''}|${ac.nickname || ''}`;
   }
@@ -615,6 +744,11 @@
       #follow-status[hidden] { display: none; }
       .follow-icon { display: flex; }
       #follow-label { text-transform: uppercase; }
+      #follow-label.waiting { text-transform: none; }
+      .joinfs-star { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; margin: -8px 0; vertical-align: middle; cursor: pointer; }
+      button.joinfs-star { padding: 0; border: 0; background: none; color: inherit; }
+      .joinfs-star svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; pointer-events: none; }
+      button.joinfs-star[aria-pressed="true"] svg { fill: #2563eb; stroke: #2563eb; }
       #follow-status button {
         background: none;
         border: none;
@@ -662,6 +796,7 @@
       <p id="help-intro"></p>
       <table><thead><tr><th scope="col" id="help-th-key"></th><th scope="col" id="help-th-action"></th></tr></thead><tbody id="help-keys"></tbody></table>
       <p id="help-pointer"></p>
+      <p id="help-default"></p>
       <button type="button" class="ctl-btn" id="help-close">${CLOSE_ICON}</button>
     </div>
     <div id="follow-status" hidden>
@@ -672,7 +807,7 @@
 
   // ── Custom element ────────────────────────────────────────────────────────
   class JoinFsMap extends HTMLElement {
-    static get observedAttributes() { return ['uri', 'stale-timeout', 'theme', 'follow', 'icon-size', 'icon-stroke-width', 'label-css', 'traffic', 'lang', 'dblclick', 'controls', 'suspended']; }
+    static get observedAttributes() { return ['uri', 'stale-timeout', 'theme', 'follow', 'icon-size', 'icon-stroke-width', 'label-css', 'traffic', 'lang', 'dblclick', 'controls', 'suspended', 'default-pilot', 'pilot-dialog']; }
 
     constructor() {
       super();
@@ -689,6 +824,16 @@
       this._identityOfKey  = new Map(); // key → its callsign|type
       this._followKey      = null;      // resolved key of the aircraft being followed
       this._pendingFollowKey = null;    // set by a popup click just before it writes the attribute
+      this._firstSeen      = new Map(); // key → when the aircraft first appeared
+      this._star           = null;      // { name, count }: the default pilot rule, while it applies
+      this._asked          = false;     // the pilot list was offered for the current "not exactly one" situation
+      this._autoOpen       = false;     // the open list was opened by that rule, and closes by itself
+      this._chosenName     = '';        // pilot name of the aircraft an explicit `follow` stands for
+      this._gotData        = false;
+      this._openedAt       = 0;
+      this._starTimer      = null;      // notices a log off, which no message announces
+      this._pilotName      = '';        // a followed name that has matched a real pilot: replays never take it over
+      this._noDefault      = false;     // unfollowed during this visit: the default pilot is not followed again
       this._pendingCleanup = new Map(); // key → timeout id, aircraft removed but grace period not elapsed
       this._L              = null;
       this._map            = null;
@@ -717,6 +862,12 @@
       this._help       = this.shadowRoot.querySelector('#help');
       this.shadowRoot.querySelector('#help-btn').addEventListener('click', () => this._toggleHelp());
       this.shadowRoot.querySelector('#help-close').addEventListener('click', () => this._toggleHelp(false));
+      this._list = createPilotList(this.shadowRoot, {
+        t: (k, p) => this._t(k, p),
+        choose: key => this._setFollow(key),
+        star: name => { this._autoOpen = false; writeDefaultPilot(name); },
+        closed: () => { this._autoOpen = false; },
+      });
       this._pendingIngest = [];         // records fed by ingest() before the map was ready
       this._applyLocale();
 
@@ -729,6 +880,9 @@
     connectedCallback() {
       _sweepOrphanedTrails();
       document.addEventListener('keydown', this._onKeydown);
+      this._listenDefaultPilot(true);
+      clearInterval(this._starTimer);
+      this._starTimer = setInterval(() => this._followCheck(), 3000);
       document.addEventListener('fullscreenchange', this._onFullscreenChange);
       this._wakeControls(); // fully visible on load, then fades after the idle timeout
       this._initMap().then(() => {
@@ -739,6 +893,9 @@
 
     disconnectedCallback() {
       document.removeEventListener('keydown', this._onKeydown);
+      this._listenDefaultPilot(false);
+      clearInterval(this._starTimer);
+      this._list.close();
       document.removeEventListener('fullscreenchange', this._onFullscreenChange);
       clearTimeout(this._viewTimer); if (this._motionRaf) { cancelAnimationFrame(this._motionRaf); this._motionRaf = 0; }
       if (this._ro) { this._ro.disconnect(); this._ro = null; }
@@ -777,6 +934,7 @@
       const status = this.shadowRoot.querySelector('#ws-status');
       if (status.classList.contains('connecting') && !this._ws) status.textContent = this._t('status.connecting');
       for (const [, entry] of this._markers) this._refreshPopup(entry, true);
+      this._renderList();
     }
 
     // ── idle fade of the map controls ─────────────────────────────────────
@@ -848,7 +1006,11 @@
       if (name === 'controls' && this._map) this._updateControls();
       if (name === 'uri' && this._ws) { this._teardown(); this._connect(); }
       if (name === 'theme')           { this._applyTheme(); }
+      if (name === 'default-pilot')   { this._onDefaultPilot(true); }
+      if (name === 'pilot-dialog' && newVal !== 'manual') this._applyStar();
       if (name === 'follow') {
+        if (!newVal && _old) this._noDefault = true;
+        this._chosenName = '';
         // a popup click already knows exactly which aircraft it means; anything else
         // (page load, host script) gives a name that still has to be resolved
         this._followKey = newVal ? this._pendingFollowKey : null;
@@ -874,11 +1036,17 @@
     _onKeydown(e) {
       if (e.defaultPrevented) return;            // another component (e.g. a focused joinfs-tcas) already used the key
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (this._list.open) {                     // the modal list owns the keys while it is up
+        const k = e.key.toLowerCase();
+        if (k === 'escape' || k === 'c') { e.preventDefault(); this._list.close(); }
+        return;
+      }
       const t = e.composedPath()[0];
       if (t && (/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName || '') || t.isContentEditable)) return;
       const sc = SHORTCUTS.find(x => x.keys.includes(e.key.toLowerCase()));
       if (!sc) return;
       this._wakeControls();
+      if (sc.label === 'C') e.preventDefault();      // one list is enough
       sc.run(this);
     }
 
@@ -894,6 +1062,7 @@
       $('#help-title').textContent = t('help.title');
       $('#help-intro').textContent = t('help.intro');
       $('#help-pointer').textContent = t('help.pointer') + ' ' + t(this.getAttribute('dblclick') === 'fullscreen' ? 'help.dblclickFullscreen' : 'help.dblclickZoom') + ' ' + t('help.controls');
+      $('#help-default').textContent = t('help.defaultPilot');
       $('#help-th-key').textContent = t('help.key');
       $('#help-th-action').textContent = t('help.action');
       for (const [id, key] of [['#help-close', 'help.close'], ['#help-btn', 'help.button']]) {
@@ -919,8 +1088,17 @@
       return (Number.isFinite(v) && v > 0 ? v : 60) * 1000;
     }
 
+    // The default pilot, unless switched off or unfollowed during this visit.
+    get _starName() {
+      return this.getAttribute('default-pilot') === 'false' || this._noDefault ? '' : readDefaultPilot();
+    }
+    // The same, while nothing else is followed.
+    get _defaultName() { return this.getAttribute('follow') ? '' : this._starName; }
+
+    get _followName() { return (this.getAttribute('follow') || this._defaultName).trim(); }
+
     get _follow() {
-      return (this.getAttribute('follow') || '').trim().toLowerCase();
+      return this._followName.toLowerCase();
     }
 
     // icon-size: 0–10, default 5
@@ -993,6 +1171,9 @@
           e.preventDefault();
           this._clearFollow();
         }
+
+        const star = e.target.closest('button[data-joinfs-default]');
+        if (star) { e.preventDefault(); this._toggleStar(star.dataset.joinfsDefault, star.getAttribute('aria-pressed') === 'true'); }
 
         const trailBtn      = e.target.closest('[data-joinfs-trail]');
         const trailClearBtn = e.target.closest('[data-joinfs-trail-clear]');
@@ -1251,30 +1432,120 @@
              (ac.nickname || '').toLowerCase() === t;
     }
 
-    // Pick the aircraft the attribute means: an exact guid wins, then a real pilot over
-    // replayed/AI traffic, then the most recently updated. Sticky once resolved.
+    // Pick the aircraft the target means: an exact guid wins, then a real pilot over replayed/AI traffic, then the most
+    // recently updated. A guid or callsign then stays on that record. A nickname follows the pilot: a newer record of
+    // theirs (new aircraft, new callsign) takes over. The default pilot is only ever a real pilot.
     _resolveFollow() {
-      const t = this._follow;
+      const t = this._follow, now = Date.now();
+      this._star = null;
       if (!t) { this._followKey = null; return; }
-      if (this._followKey && this._lookup(this._followKey)) return;
-
-      let bestKey = null, bestScore = -1, bestSeen = -1;
-      for (const [key, e] of this._allAircraft()) {
-        if (!this._matchesTarget(key, e.ac, t)) continue;
-        const score = (key.toLowerCase() === t ? 2 : 0) + (trafficTypeOf(e.ac) === 'pilot' ? 1 : 0) + (e.ac.nickname ? 0.5 : 0);
-        if (score > bestScore || (score === bestScore && e.lastSeen > bestSeen)) {
-          bestKey = key; bestScore = score; bestSeen = e.lastSeen;
+      const name = this._starName;
+      if (name && this._starApplies(name, now)) {
+        const records = [];
+        for (const [key, e] of this._allAircraft()) {
+          if (trafficTypeOf(e.ac) !== 'pilot' || (e.ac.nickname || '').toLowerCase() !== name.toLowerCase()) continue;
+          records.push({ key, first: this._firstSeen.get(key) ?? e.lastSeen, last: e.lastSeen });
         }
+        const choice = starredChoice(records, this._followKey, now);
+        this._followKey = choice.key;
+        this._star = { name, count: choice.count };
+        return;
       }
-      this._followKey = bestKey;
+      const pilotsOnly = this._pilotName === t;
+      const rank = (key, ac) => (key.toLowerCase() === t ? 4 : 0) + (trafficTypeOf(ac) === 'pilot' ? 2 : 0) + (ac.nickname ? 1 : 0);
+
+      let best = null, byName = true;
+      const pilots = [];
+      for (const [key, e] of this._allAircraft()) {
+        if (!this._matchesTarget(key, e.ac, t) || (pilotsOnly && trafficTypeOf(e.ac) !== 'pilot')) continue;
+        if ((e.ac.nickname || '').toLowerCase() !== t) byName = false;
+        else if (trafficTypeOf(e.ac) === 'pilot') pilots.push({ key, ac: e.ac, first: this._firstSeen.get(key) ?? e.lastSeen, last: e.lastSeen });
+        const score = rank(key, e.ac);
+        if (!best || score > best.score || (score === best.score && e.lastSeen > best.seen)) best = { key, score, seen: e.lastSeen };
+      }
+
+      const current = this._followKey && this._lookup(this._followKey);
+      if (byName && pilots.length) this._pilotName = t;
+      if (byName && severalPilots(pilots, !!current)) {
+        // nobody is guessed, and whoever is followed already stays
+        if (!current) this._followKey = null;
+        return;
+      }
+      if (current && (!best || !byName ||
+          (rank(this._followKey, current.ac) >= best.score && best.seen - current.lastSeen <= FOLLOW_NEWER_MS))) return;
+      this._followKey = best && best.key;
+    }
+
+    // The rule applies to the default pilot however they are named: by the star, by a `follow` set to that name (a host does
+    // that), or by an aircraft of theirs that was chosen and has gone quiet.
+    _starApplies(name, now) {
+      const sel = (this.getAttribute('follow') || '').trim().toLowerCase(), want = name.toLowerCase();
+      if (!sel || sel === want) return true;
+      let chosen = null;
+      for (const [key, e] of this._allAircraft()) {
+        if (key.toLowerCase() === sel || (e.ac.callsign || '').toLowerCase() === sel) { chosen = e; break; }
+      }
+      if (chosen) this._chosenName = (chosen.ac.nickname || '').toLowerCase();
+      return this._chosenName === want && !(chosen && now - chosen.lastSeen < ONLINE_MS);
+    }
+
+    // Looks again; redraws only when the followed aircraft or the rule's count changed.
+    _followCheck() {
+      if (this.hasAttribute('suspended')) return;        // nothing is updated then, so everybody would seem gone
+      if (this._follow) {
+        const before = this._followKey, sig = this._starSig();
+        this._resolveFollow();
+        if (this._followKey !== before || this._starSig() !== sig) this._applyFollow();
+        else this._applyStar();
+      }
+      this._renderList();
+    }
+    _starSig() { return this._star ? `${this._star.count} ${this._star.name}` : ''; }
+
+    // Opens the list once when not exactly one default pilot is online, and closes it again when there is.
+    // A host with its own list cancels `joinfs-choose-pilot`.
+    _applyStar() {
+      const star = this._star;
+      if (!star) { if (this._autoOpen) this._list.close(); return; }     // somebody was chosen, or there is no default any more
+      if (star.count === 1) {
+        if (this._asked) { this._asked = false; this._dispatch('joinfs-pilot-found', { name: star.name }); }
+        if (this._autoOpen) this._list.close();
+        return;
+      }
+      const ready = this._gotData || (this._openedAt && Date.now() - this._openedAt > 3000);
+      if (this._asked || !ready || this.getAttribute('pilot-dialog') === 'manual') return;
+      this._asked = true;
+      if (this._askHost({ name: star.name, count: star.count }) && !this._list.open) { this.choosePilot(); this._autoOpen = true; }
+    }
+    _askHost(detail) {
+      return this.dispatchEvent(new CustomEvent('joinfs-choose-pilot', { bubbles: true, composed: true, cancelable: true, detail }));
+    }
+
+    // The star in a popup. Taking it away asks who to follow instead, while pilots are online and no `follow` was handed in.
+    _toggleStar(name, filled) {
+      writeDefaultPilot(filled ? null : name);
+      if (!filled || ![...this._allAircraft()].some(([, e]) => trafficTypeOf(e.ac) === 'pilot' && Date.now() - e.lastSeen < ONLINE_MS)) return;
+      if (this._askHost({ name, user: true, unstarred: true }) && !this.getAttribute('follow')) this.choosePilot();
+    }
+
+    /** Open the pilot list. */
+    choosePilot() { this._autoOpen = false; this._renderList(true); this._list.show(); }
+    _userChoose() { if (this._askHost({ name: readDefaultPilot(), user: true })) this.choosePilot(); }
+    _renderList(opening = false) {
+      if (!opening && !this._list.open) return;
+      const now = Date.now(), online = [...this._allAircraft()].filter(([, e]) => now - e.lastSeen < ONLINE_MS);      // who went quiet is gone
+      const rows = online.map(([key, e]) => {
+        const kind = trafficTypeOf(e.ac);
+        return { key, pilot: e.ac.nickname, callsign: e.ac.callsign, type: normalizeType(e.ac.icaoType), traffic: kind, tag: kind === 'pilot' ? '' : this._t(`badge.${kind}`) };
+      }).sort((a, b) => (a.traffic === 'pilot' ? 0 : 1) - (b.traffic === 'pilot' ? 0 : 1) || String(a.pilot || '').localeCompare(String(b.pilot || ''), this._lang));
+      this._list.render({ rows, starred: readDefaultPilot(), stars: this.getAttribute('default-pilot') !== 'false', dark: this._isDark });
     }
 
     _applyFollow() {
       const statusEl = this.shadowRoot.querySelector('#follow-status');
       const labelEl  = this.shadowRoot.querySelector('#follow-label');
-      const target   = this._follow;
-
       this._resolveFollow();
+      const target   = this._follow;
       // the followed aircraft is drawn even if its traffic type is filtered out
       // (and stops being once no longer followed)
       this._reconcileVisibility();
@@ -1283,12 +1554,17 @@
         statusEl.hidden = !target;
         if (labelEl) {
           const followed = this._followKey && this._lookup(this._followKey);
-          labelEl.textContent = (followed && followed.ac.callsign) || target || '';
+          const waiting = !!target && !followed;
+          labelEl.classList.toggle('waiting', waiting);   // a sentence, not a callsign: no capitals
+          const star = this._star;
+          labelEl.textContent = waiting ? this._t(star && star.count > 1 ? 'follow.several' : 'follow.waiting', { name: star ? star.name : this._followName })
+            : (followed && followed.ac.callsign) || this._followName;
         }
       }
 
       const entry = this._followKey && this._markers.get(this._followKey);
       if (this._map && entry) this._panFollowTarget(entry);
+      this._applyStar();
     }
 
     /** Follow an aircraft by guid, callsign or nickname (same as the `follow` attribute). */
@@ -1296,8 +1572,36 @@
     /** Stop following. */
     unfollow() { this._clearFollow(); }
 
-    // Follow via a popup click: the attribute gets the callsign when that is unambiguous
-    // (readable URLs), otherwise the guid.
+    // ── default pilot ─────────────────────────────────────────
+
+    _listenDefaultPilot(on) {
+      if (!this._onDefaultBound) this._onDefaultBound = e => { if (e.type !== 'storage' || e.key === DEFAULT_PILOT_KEY) this._onDefaultPilot(); };
+      const method = on ? 'addEventListener' : 'removeEventListener';
+      window[method](DEFAULT_PILOT_EVENT, this._onDefaultBound);
+      window[method]('storage', this._onDefaultBound);
+    }
+
+    // attributeOnly: a host switched `default-pilot` off and on again, which is no reason to ask again.
+    _onDefaultPilot(attributeOnly = false) {
+      this._noDefault = false;
+      if (!attributeOnly) this._asked = false;
+      if (!this.getAttribute('follow')) this._followKey = null;
+      this._applyFollow();
+      for (const [, entry] of this._markers) this._refreshPopup(entry, true);
+      this._renderList();
+    }
+
+    // The star before a pilot's name in an aircraft popup: a click sets the default pilot, a second click removes it.
+    _defaultStarHtml(ac) {
+      if (this.getAttribute('default-pilot') === 'false' || !ac.nickname || trafficTypeOf(ac) !== 'pilot') return '';
+      const on = ac.nickname.toLowerCase() === readDefaultPilot().toLowerCase();
+      const text = esc(on ? this._t('default.remove') : this._t('default.set', { name: ac.nickname }));
+      return `<button type="button" class="joinfs-star" data-joinfs-default="${esc(ac.nickname)}" aria-pressed="${on}"
+                aria-label="${text}" title="${text}"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${STAR_PATH}"/></svg></button>`;
+    }
+
+    // Follow via a popup click: a real pilot by nickname (callsigns change between flights),
+    // else the callsign when that is unambiguous (readable URLs), otherwise the guid.
     _setFollow(key) {
       const entry = this._lookup(key);
       if (!entry) return;
@@ -1307,12 +1611,16 @@
       for (const [, e] of this._allAircraft()) {
         if ((e.ac.callsign || '').toLowerCase() === cs) sameCallsign++;
       }
-      const value = cs && sameCallsign === 1 ? ac.callsign : key;
+      const name = (ac.nickname || '').toLowerCase();
+      const namesakes = [...this._allAircraft()].filter(([, e]) => trafficTypeOf(e.ac) === 'pilot' && (e.ac.nickname || '').toLowerCase() === name).length;
+      const value = ac.nickname && trafficTypeOf(ac) === 'pilot' && namesakes < 2 ? ac.nickname
+        : cs && sameCallsign === 1 ? ac.callsign : key;
       this._pendingFollowKey = key;
       this.setAttribute('follow', value);
     }
 
     _clearFollow() {
+      this._noDefault = true;
       this._followKey = null;
       this._pendingFollowKey = null;
       const had = this.hasAttribute('follow');
@@ -1395,8 +1703,8 @@
       try { ws = new WebSocket(uri); }
       catch { this._scheduleReconnect(); return; }
       this._ws = ws;
-      ws.onopen    = () => this._setStatus('connected', uri.startsWith('wss:') ? 'wss' : 'ws');
-      ws.onclose   = () => { this._setStatus('disconnected', uri); this._scheduleReconnect(); };
+      ws.onopen    = () => { this._gotData = false; this._openedAt = Date.now(); this._setStatus('connected', uri.startsWith('wss:') ? 'wss' : 'ws'); };
+      ws.onclose   = () => { this._gotData = false; this._openedAt = 0; this._setStatus('disconnected', uri); this._scheduleReconnect(); };
       ws.onerror   = () => { /* onclose always follows */ };
       ws.onmessage = ({ data }) => { try { this._onMessage(JSON.parse(data)); } catch {} };
     }
@@ -1442,10 +1750,12 @@
     _onMessage(msg) {
       if (msg.type !== 'aircraft_update') return;
       if (this.hasAttribute('suspended')) { for (const ac of msg.aircraft) this._parked.set(keyOf(ac), ac); return; }
+      for (const ac of msg.aircraft) { const key = keyOf(ac); if (!this._firstSeen.has(key)) this._firstSeen.set(key, Date.now()); }
       for (const ac of msg.aircraft) this._updateAircraft(ac);
-      // a name-based `follow` may only now have a match (e.g. its first message just
-      // arrived); resolve after the whole batch so a pilot beats a same-named replay
-      if (this._follow && !this._followKey) this._applyFollow();
+      this._gotData = true;
+      // a name-based `follow` may only now have a match (e.g. its first message just arrived) or a newer one;
+      // resolve after the whole batch so a pilot beats a same-named replay
+      this._followCheck();
     }
 
     // Shown again after `suspended`: draw the newest record of every aircraft that arrived meanwhile.
@@ -1455,6 +1765,7 @@
       this._syncView();
       const records = [...this._parked.values()]; this._parked.clear();
       for (const ac of records) this._updateAircraft(ac);
+      this._followCheck();
     }
 
     _updateAircraft(ac) {
@@ -1692,6 +2003,7 @@
           if (entry.trailLayer) { entry.trailLayer.remove(); }
           this._markers.delete(key);
           this._unindexIdentity(key);
+          this._firstSeen.delete(key);
           this._scheduleTrailCleanup(key);
           if (key === this._followKey) this._followKey = null; // re-resolves on the next update
           purged = true;
@@ -1701,12 +2013,15 @@
         if (h.lastSeen < cutoff) {
           this._hidden.delete(key);
           this._unindexIdentity(key);
+          this._firstSeen.delete(key);
           this._scheduleTrailCleanup(key);
           purged = true;
         }
       }
       // an ownerless copy whose real twin just expired is no longer a duplicate
       if (purged) this._reconcileVisibility();
+      // the followed one is gone: look again, and say so if nobody else qualifies
+      if (purged && this._follow && !(this._followKey && this._lookup(this._followKey))) this._applyFollow();
     }
 
     // Delete a departed aircraft's stored trail after a grace period, unless it
@@ -1869,7 +2184,10 @@
                                     color:#fff;background:${TRAFFIC_STROKE[trafficTypeOf(ac)]}">${badge}</span>` : ''}
           </div>
           <table style="border-collapse:collapse;line-height:1.55">
-            ${row(t('popup.pilot'),        ac.nickname)}
+            ${ac.nickname ? `<tr>
+               <td style="color:${muted};padding:1px 10px 1px 0;white-space:nowrap">${t('popup.pilot')}</td>
+               <td style="font-weight:600;color:${text}">${this._defaultStarHtml(ac)}${esc(ac.nickname)}</td>
+             </tr>` : ''}
             ${row(t('popup.route'),        route)}
             ${row(t('popup.airline'),      ac.icaoAirline)}
             ${row(t('popup.flightNo'),     ac.flightNumber)}

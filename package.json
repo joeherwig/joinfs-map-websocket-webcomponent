@@ -1,0 +1,11 @@
+{
+  "name": "joinfs-map",
+  "private": true,
+  "license": "CC-BY-NC-SA-4.0",
+  "scripts": {
+    "test": "node --test test/follow.test.js && node check-locales.js"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "^18.0.1"
+  }
+}

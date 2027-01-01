@@ -57,5 +57,17 @@
   "light.beacon": "Anticollision",
   "light.landing": "Atterrissage",
   "light.taxi": "Roulage",
-  "light.strobe": "Strobe"
+  "light.strobe": "Strobe",
+  "follow.waiting": "En attente de {name}…",
+  "default.set": "Définir comme pilote par défaut : {name}",
+  "default.remove": "Retirer le pilote par défaut",
+  "help.defaultPilot": "Choisissez un pilote par défaut avec l’étoile dans la fenêtre d’un avion pour le suivre à chaque ouverture de la carte.",
+  "follow.several": "Plusieurs pilotes s’appellent {name}. Choisissez le vôtre.",
+  "pick.title": "Quel aéronef es-tu ?",
+  "pick.close": "Fermer (Échap)",
+  "pick.offline": "Hors ligne",
+  "pick.empty": "Aucun avion en ligne pour l’instant",
+  "pick.callsign": "Indicatif",
+  "pick.type": "Type",
+  "help.choose": "Choisir votre avion"
 }

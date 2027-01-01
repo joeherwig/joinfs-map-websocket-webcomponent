@@ -57,5 +57,17 @@
   "light.beacon": "Beacon",
   "light.landing": "Pouso",
   "light.taxi": "Táxi",
-  "light.strobe": "Strobe"
+  "light.strobe": "Strobe",
+  "follow.waiting": "Aguardando {name}…",
+  "default.set": "Definir como piloto padrão: {name}",
+  "default.remove": "Remover piloto padrão",
+  "help.defaultPilot": "Escolha um piloto padrão com a estrela no popup de uma aeronave para segui-lo sempre que o mapa for aberto.",
+  "follow.several": "Há vários pilotos chamados {name}. Escolha o seu.",
+  "pick.title": "Que aeronave é você?",
+  "pick.close": "Fechar (Esc)",
+  "pick.offline": "Não está online",
+  "pick.empty": "Ainda não há aeronaves online",
+  "pick.callsign": "Indicativo",
+  "pick.type": "Tipo",
+  "help.choose": "Escolher sua aeronave"
 }
